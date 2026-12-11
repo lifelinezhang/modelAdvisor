@@ -1,0 +1,21 @@
+{
+  "id": "model-advisor",
+  "apiVersion": 6,
+  "name": "Model Advisor 模式控制",
+  "version": "0.3.0",
+  "description": "在 T3 Code 输入框上方原生切换 6 种多模型路由模式、单/多模型白名单、思考深度与并发个数；开箱即用，内置零 Python 依赖的本地存储与一键 AI 自动路由配置。",
+  "author": "zwz",
+  "repository": "https://github.com/lifelinezhang/modelAdvisor",
+  "locales": {
+    "en": {
+      "name": "Model Advisor",
+      "description": "Native T3 Code composer pill and settings UI for 6 per-thread multi-model routing modes, model whitelists, effort levels, and panel size — works out of the box with zero Python dependencies and one-click AI auto-routing setup."
+    }
+  },
+  "permissions": ["ui", "agent", "server"],
+  "entries": {
+    "web": ["t3x-model-advisor/web.js"],
+    "styles": ["t3x-model-advisor/styles.css"],
+    "server": "t3x-model-advisor/server.mjs"
+  }
+}

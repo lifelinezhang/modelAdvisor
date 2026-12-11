@@ -2,7 +2,7 @@
 
 .t3x-ma-anchor {
   position: fixed;
-  z-index: 60;
+  z-index: 49;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -497,4 +497,55 @@
 .t3x-ma-countdown {
   font-size: 11px;
   color: #f59e0b;
+}
+
+.t3x-ma-setup-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--primary, #6366f1) 36%, transparent);
+  background: color-mix(in srgb, var(--primary, #6366f1) 10%, transparent);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.t3x-ma-setup-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--foreground, #e5e7eb);
+}
+
+.t3x-ma-setup-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.t3x-ma-setup-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.t3x-ma-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: color-mix(in srgb, var(--muted, #222633) 55%, transparent);
+  color: var(--muted-foreground, #94a3b8);
+}
+
+.t3x-ma-status-pill.ok {
+  border-color: color-mix(in srgb, #22c55e 40%, transparent);
+  background: color-mix(in srgb, #22c55e 12%, transparent);
+  color: #22c55e;
 }

@@ -1,6 +1,6 @@
-# Model Advisor v0.2.5（T3 Code 多模型路由与并发会诊插件）
+# Model Advisor v0.3.0（T3 Code 多模型路由与并发会诊插件）
 
-一个面向 **T3 Code** 的轻量跨智能体调度插件（MCP 后端 + 模型速查 Skill + 内置 Preview 控制台 + 可选 T3 Code Extensions 原生悬浮胶囊）。
+一个面向 **T3 Code** 的轻量跨智能体调度插件（原生 T3 Code Extensions 悬浮胶囊 + 零 Python 依赖内置 Node 引擎 + 可选 Python/uv 独立 MCP & Preview 控制台）。
 
 你可以为**每个对话线程独立切换** 6 种协作模式，并自由勾选具体模型白名单、顺位、思考深度与并发个数；所有路由配置仅保存在你本机的 `~/.model-advisor/` 目录，代码只负责确定性的隔离、排序与防递归护栏，语义选型完全交由主模型自主判断。
 
@@ -15,8 +15,36 @@
 
 ---
 
-## 一、前置环境准备
+## 一、T3 Code Extensions 社区一键安装（推荐，零 Python 依赖）
 
+如果你使用的是 **[T3 Code Extensions](https://github.com/ZiHao256/t3code-extensions)**（设置侧边栏能看到「**扩展**」菜单），无需安装 `uv`、无需 Python、无需手动 `git clone`：
+
+### 方式 1：社区浏览一键安装
+1. 打开 **设置 → 扩展 → 浏览**；
+2. 搜索 **`Model Advisor`**（或直接在输入框粘贴仓库地址 `https://github.com/lifelinezhang/modelAdvisor`）；
+3. 点击 **安装** 并开启开关即可！
+
+### 方式 2：本地文件夹安装（开发 / 离线包）
+1. 打开 **设置 → 扩展 → 添加本地扩展**；
+2. **直接选择本仓库根目录**（根目录已直接包含 `plugin.json`）；
+3. 确认安装并开启开关。
+
+### 安装后激活 AI 自动路由（1 次点击）
+- 装完扩展后，输入框右上沿就会立即出现 **Model Advisor 模式胶囊**，并自动同步你当前 T3 Code 里配置的真实模型列表（内置纯 Node 引擎，开箱即可读写 `~/.model-advisor/mode.json`）。
+- 若要让对话里的 AI 真正按你在胶囊里切换的模式自动调度：
+  1. 点开模式胶囊顶部的 **「一键启用」**（或在 **设置 → 扩展 → Model Advisor → 设置** 里点 **「一键配置自动路由」**）；
+  2. 插件会自动写入免 Python 的内置 Node MCP 服务（`~/.model-advisor/mcp-server.mjs`）、安装全局模型速查 `SKILL.md`，并在全局 `AGENTS.md` 末尾安全追加带标记的触发规则（保留你原有内容，随时可点 **「移除配置」** 无痕还原）；
+  3. **新开一个对话**（或重启一次 T3 Code）即可生效！
+
+> **给仓库维护者的社区收录提示**：将本分支合并到默认分支后，请在 GitHub 仓库的 **About → Topics** 中添加标签 **`t3code-extension`**（建议同时创建一个 GitHub Release 如 `v0.3.0`），即可自动出现在 T3 Code Extensions「设置 → 扩展 → 浏览」社区列表中。
+
+---
+
+## 二、官方原版 T3 Code 安装（无「扩展」菜单，使用 Python + `uv`）
+
+如果你使用的是**官方原版 T3 Code**（没有「扩展」菜单），可以使用仓库内置的 Python MCP 服务 + Preview 控制台：
+
+### 第 1 步：安装 `uv` 并预热依赖
 只需要安装 **`uv`**（无需手动安装 Python，`uv` 会自动准备 Python 3.11+ 环境）：
 
 - **Windows（PowerShell）**：
@@ -28,51 +56,24 @@
   curl -LsSf https://astral.sh/uv/install.sh | sh
   ```
 
-安装完成后**重开一次终端**，运行 `uv --version` 有版本号输出即表示就绪。
-
----
-
-## 二、快速安装（推荐：30 秒让 T3 Code AI 自动代装）
-
-### 第 1 步：解压并预热依赖
-把收到的压缩包解压到一个**固定、不常移动的目录**（例如 `D:\tools\model-advisor` 或 `~/tools/model-advisor`，路径尽量不含中文和空格），然后在该目录打开终端运行一次：
-
+将仓库克隆或解压到一个固定目录后运行一次：
 ```bash
 uv sync
 ```
 
-> 提前跑一次 `uv sync` 会把依赖一次性下载好，避免 T3 Code 首次启动 MCP 时超时。
+### 第 2 步：让 T3 Code AI 自动配置（或手动配置）
+打开任意一个 T3 Code 对话，将 `<你的目录>` 替换为实际路径后发给 AI：
 
-### 第 2 步：让 T3 Code 里的 AI 帮你自动完成配置
-打开任意一个 T3 Code 对话，把下面这段提示词里的 `<你的解压目录>` 替换成刚才的实际路径，直接发给 AI：
+> 帮我安装位于 `<你的目录>` 的 `model-advisor` 插件，按顺序完成以下 3 步：
+> 1. 使用 `t3_mcp_server_update` 将 `model-advisor` 注册为全局 MCP（`enabled: true`，Windows 下 `command` 填 `<你的目录>\.venv\Scripts\model-advisor.exe`，macOS/Linux 填 `<你的目录>/.venv/bin/model-advisor`，`args` 填 `["serve"]`；如果找不到 `.venv` 可改用 `command: "uv"`，`args: ["run", "--directory", "<你的目录>", "model-advisor", "serve"]`）。
+> 2. 读取 `<你的目录>/README.md` 中「全局自动路由触发器」代码块的内容，追加到我本机对应的全局规则文件（如 `~/.gemini/AGENTS.md`、`~/.codex/AGENTS.md`、`~/.t3/AGENTS.md`，保留原有内容不覆盖）。
+> 3. 将 `<你的目录>/.agents/skills/model-advisor/SKILL.md` 复制到我的全局 skills 目录（如 `~/.gemini/config/skills/model-advisor/SKILL.md`）。
 
-> 帮我安装位于 `<你的解压目录>` 的 `model-advisor` 插件，按顺序完成以下 3 步：
-> 1. 使用 `t3_mcp_server_update` 将 `model-advisor` 注册为全局 MCP（`enabled: true`，Windows 下 `command` 填 `<你的解压目录>\.venv\Scripts\model-advisor.exe`，macOS/Linux 填 `<你的解压目录>/.venv/bin/model-advisor`，`args` 填 `["serve"]`；如果找不到 `.venv` 可改用 `command: "uv"`，`args: ["run", "--directory", "<你的解压目录>", "model-advisor", "serve"]`）。
-> 2. 读取 `<你的解压目录>/README.md` 中「全局自动路由触发器」代码块的内容，追加到我本机对应的全局规则文件（如 `~/.gemini/AGENTS.md`、`~/.codex/AGENTS.md`、`~/.t3/AGENTS.md`，保留原有内容不覆盖）。
-> 3. 将 `<你的解压目录>/.agents/skills/model-advisor/SKILL.md` 复制到我的全局 skills 目录（如 `~/.gemini/config/skills/model-advisor/SKILL.md`）。
+完成后**重启一次 T3 Code**，在任意对话说一句「**打开模式控制台**」即可在内置 Preview 面板打开控制界面。
 
-完成后**重启一次 T3 Code**，MCP 和全局自动路由即生效！
+### 全局自动路由触发器（手动配置参考）
 
-### 第 3 步（可选）：安装输入框右上角「原生模式胶囊」
-如果你使用的是社区扩展版 **[T3 Code Extensions](https://github.com/ZiHao256/t3code-extensions)**（设置侧边栏里能看到「**扩展**」菜单）：
-
-1. 打开 **设置 → 扩展 → 添加本地扩展**；
-2. **点进并选中解压目录下的 `t3x-model-advisor` 子文件夹**（注意：不要选外层根目录，必须选里面直接包含 `plugin.json` 的 `t3x-model-advisor` 目录）；
-3. 确认安装并打开开关，回到任意聊天窗口，输入框右上沿就会出现当前线程的模式胶囊。
-
-> 如果你使用的是**官方原版 T3 Code**（没有「扩展」菜单），直接跳过这一步即可——在任意对话里说一句「**打开模式控制台**」就能在内置 Preview 面板里获得完全一致的可视化控制界面。
-
----
-
-## 三、手动安装步骤（如果你不想让 AI 代装）
-
-1. **预热依赖**：在解压目录执行 `uv sync`。
-2. **注册全局 MCP**：在 T3 Code 的 MCP 设置里新增名为 `model-advisor` 的服务：
-   - **Windows 推荐**：`Command` = `<解压目录>\.venv\Scripts\model-advisor.exe`，`Args` = `serve`
-   - **macOS / Linux 推荐**：`Command` = `<解压目录>/.venv/bin/model-advisor`，`Args` = `serve`
-   - **通用方式**：`Command` = `uv`，`Args` = `run --directory <解压目录> model-advisor serve`
-3. **安装 Skill**：将 `.agents/skills/model-advisor/SKILL.md` 复制到 `~/.gemini/config/skills/model-advisor/SKILL.md`。
-4. **添加全局自动路由触发器**：将下面这段代码块追加到你的全局规则文件（Antigravity 用 `~/.gemini/AGENTS.md`，Codex 用 `~/.codex/AGENTS.md`，T3 全局用 `~/.t3/AGENTS.md`）：
+将下面代码块追加到全局规则文件（`~/.t3/AGENTS.md`、`~/.gemini/AGENTS.md`、`~/.codex/AGENTS.md`）：
 
 ```markdown
 ## Model Advisor 自动路由触发器（硬性前置门禁）
@@ -84,14 +85,13 @@ uv sync
 - **控制台与切模式**：用户要求打开控制台时调用 `get_mode_panel_url(thread_id=<threadId>, capabilities_json=...)` + `preview_open(target=previewOpenTarget, open=true)`；切模式默认传 `thread_id=<threadId>` 调用 `set_routing_mode`。
 ```
 
-5. 重启 T3 Code。
-
 ---
 
-## 四、上手使用指南
+## 三、上手使用指南
 
-1. **首次同步你自己的模型列表**：
-   - 安装重启后，在任意会话里说一句 **「打开模式控制台」**，AI 会自动把你当前 T3 Code 里已启用的全部 Provider、模型和思考深度选项同步到控制台（之后用原生胶囊或 Preview 面板都能看到你自己的完整模型清单）。
+1. **实时同步你的模型列表**：
+   - 使用 T3 Code Extensions 安装后，打开任意聊天窗口即自动同步你当前启用的 Provider 与模型列表；
+   - 使用原版 Preview 面板时，在任意会话说一句 **「打开模式控制台」** 即可同步。
 2. **理解两个作用域（非常重要）**：
    - **「当前线程」**：胶囊/控制台默认操作的是当前这一个对话；修改并点「**确认保存**」后，在这个对话里后续每一轮都会持续生效，不会影响别的对话。
    - **「未覆盖线程默认（全局默认）」**：所有你没单独改过的新老会话都会继承这里（初始默认为 `off` 普通对话）。如果你想让**以后所有新会话默认都开启路由**，切到「未覆盖线程默认」选 `智能托管` 或其他模式并保存即可。
@@ -102,47 +102,44 @@ uv sync
 
 ---
 
-## 五、常见问题（FAQ）
+## 四、常见问题（FAQ）
 
-- **点「添加本地扩展」报错「没有找到 plugin.json」？**
-  - 请确认选中了子目录 **`<解压目录>/t3x-model-advisor`**，而不是外层根目录。
-- **原生胶囊显示「离线 / 未连接后端」？**
-  - 先确认已完成第 2 步注册 MCP 并重启过 T3 Code；
-  - 也可在 **设置 → 扩展 → Model Advisor 模式控制 → 设置** 里点击「重新检测」，或在「自定义 CLI / Python 路径」里填入 `<解压目录>\.venv\Scripts\model-advisor.exe`（macOS/Linux 填 `.venv/bin/model-advisor`）后回车应用。
+- **在 T3 Code Extensions 装完后，还需要装 Python 或 `uv` 吗？**
+  - **完全不需要！** 扩展内置了纯 Node.js 模式存储引擎与零依赖 stdio MCP 服务，安装即可使用胶囊切换模式，点一次「一键启用」即可让 AI 自动路由生效。如果你电脑上已有旧版 Python MCP 正在运行，插件也会自动兼容复用同一份 `~/.model-advisor/` 状态文件。
 - **为什么我切了模式，但开一个新会话又变成普通对话了？**
   - 因为胶囊默认改的是「当前线程」，而「未覆盖线程默认」仍是 `off`。把「未覆盖线程默认」改成你想要的模式并保存即可全局生效。
 - **为什么开了会诊模式，让 AI 把结论整理成文件时没再派 3 个模型？**
   - 这是内置的防冲突护栏：纯文件写入/本地代码修改默认不并行开多分支，避免多个模型同时覆盖同一个文件；遇到新问题、评审、方案对比时会自动并发派发。
 - **怎么彻底卸载？**
-  1. 在 T3 Code 移除 `model-advisor` MCP；
-  2. （如装了原生扩展）在 **设置 → 扩展** 移除「Model Advisor 模式控制」；
-  3. 删掉全局 `AGENTS.md` 中的触发器段落、全局 `SKILL.md` 及本机 `~/.model-advisor/` 目录。
+  1. 在 **设置 → 扩展 → Model Advisor → 设置** 点击 **「移除配置」**（自动移除内置 MCP、触发规则段落与全局 Skill）；
+  2. 在 **设置 → 扩展** 移除「Model Advisor 模式控制」；
+  3. （可选）删除本机 `~/.model-advisor/` 目录。
 
 ---
 
-## 六、项目结构与开发测试
+## 五、项目结构与开发测试
 
 ```text
 model-advisor/
-├── pyproject.toml                       # uv 项目配置（v0.2.5，Python >= 3.11，单依赖 mcp）
-├── src/model_advisor/
-│   ├── server.py                        # 4 工具 MCP Server（get/set_routing_mode, panel, prefs）
-│   ├── mode_store.py                    # 按线程状态存储、统一 API 分发、白名单与防递归护栏
-│   ├── panel_server.py                  # 按需懒启动的本地 Preview 控制台（回环双栈 + Token 鉴权）
-│   ├── preferences.py                   # 自然语言个人选模型偏好存储
-│   ├── file_utils.py                    # 跨平台进程文件锁 + 原子替换写入
-│   └── __init__.py                      # CLI 与 JSON API 入口（懒导入，冷启 ~70ms）
-├── t3x-model-advisor/                   # T3 Code Extensions 原生 UI 扩展（apiVersion: 6）
-│   ├── plugin.json                      # 扩展清单
-│   ├── web.js / styles.css              # 输入框模式胶囊、弹窗编辑器与设置页
-│   └── server.mjs                       # 后台薄代理（校验身份走回环 HTTP，不通回退 CLI）
+├── plugin.json                          # 根目录扩展清单（支持 T3 Code Extensions 社区一键安装）
+├── t3x-model-advisor/                   # T3 Code Extensions 扩展源码（apiVersion: 6）
+│   ├── web.js / styles.css              # 输入框模式胶囊、弹窗编辑器、自动同步与一键配置设置页
+│   └── server.mjs                       # 自包含纯 Node 引擎 + 一键配置 + 双模式 stdio MCP 服务
+├── pyproject.toml                       # Python/uv 独立版配置（Python >= 3.11，单依赖 mcp）
+├── src/model_advisor/                   # Python MCP Server & Preview 控制台实现
 ├── .agents/skills/model-advisor/
 │   └── SKILL.md                         # 版本无关的模型家族/档位速查表与协作规范
-└── tests/test_model_advisor.py          # 12 项回归测试（含 6 进程真实并发写测试）
+└── tests/
+    ├── test_model_advisor.py            # Python 回归测试
+    └── test_t3x.cjs                     # T3 Code Extensions 社区清单、纯 Node 引擎与 MCP 集成测试
 ```
 
 运行测试：
 
-```powershell
+```bash
+# Node.js 扩展与零 Python MCP 测试
+node tests/test_t3x.cjs
+
+# Python 回归测试
 uv run --no-sync pytest -v
 ```
