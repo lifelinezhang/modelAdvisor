@@ -1,0 +1,24 @@
+[project]
+name = "model-advisor"
+version = "0.2.4"
+description = "Minimalist T3 Code Model Advisor (per-thread routing mode, Preview panel, and preferences)"
+readme = "README.md"
+authors = [
+    { name = "zwz", email = "ustbzwz@163.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3.0",
+]
+
+[project.scripts]
+model-advisor = "model_advisor:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
