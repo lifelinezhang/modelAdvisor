@@ -673,15 +673,18 @@ def test_v24_concrete_override_stale_filter_smart_sync_and_panel_hardening(
 def test_t3x_extension_manifest_and_python_api_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from model_advisor.panel_server import get_runtime_meta_path, record_runtime_info
 
-    # 1) Verify t3x-model-advisor bundle files & manifest schema
-    ext_dir = Path(__file__).resolve().parent.parent / "t3x-model-advisor"
-    manifest = json.loads((ext_dir / "plugin.json").read_text(encoding="utf-8"))
+    # 1) Verify root plugin.json & t3x-model-advisor bundle files (community marketplace compatible)
+    repo_root = Path(__file__).resolve().parent.parent
+    ext_dir = repo_root / "t3x-model-advisor"
+    manifest = json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))
+    assert not (ext_dir / "plugin.json").exists(), "plugin.json should live at repo root only"
     assert manifest["id"] == "model-advisor"
     assert manifest["apiVersion"] == 6
+    assert manifest["repository"] == "https://github.com/lifelinezhang/modelAdvisor"
     assert "t3-internals" not in manifest["permissions"]
     assert set(manifest["permissions"]) == {"ui", "agent", "server"}
     for f in [*manifest["entries"]["web"], *manifest["entries"]["styles"], manifest["entries"]["server"]]:
-        assert (ext_dir / f).is_file(), f"Missing t3x entry file: {f}"
+        assert (repo_root / f).is_file(), f"Missing t3x entry file: {f}"
 
     # 2) Verify record_runtime_info persists runtime.json safely
     meta_path = tmp_path / "panel.json"

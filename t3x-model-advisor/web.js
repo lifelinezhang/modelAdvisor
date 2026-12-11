@@ -1,8 +1,63 @@
-// Model Advisor native T3 Code Extension v0.2.5 (Scheme B: stable public APIs only, apiVersion 6, zero host.t3 internals).
-// Runs inside `function (host) { ... }` in the T3 Code renderer; delegates all state persistence to server.mjs -> Python backend.
+// Model Advisor native T3 Code Extension v0.3.0 (stable public APIs only, apiVersion 6, zero host.t3 internals).
+// Runs inside `function (host) { ... }` in the T3 Code renderer; works out of the box via server.mjs's built-in Node engine.
 
 const { React, h } = host;
 const { useState, useEffect, useRef, useCallback, useMemo } = React;
+
+let lastSyncedProvidersSig = "";
+
+function serializeProvidersForSync(rawProviders) {
+  if (!Array.isArray(rawProviders)) return [];
+  const out = [];
+  for (const p of rawProviders) {
+    if (!p || typeof p !== "object") continue;
+    const instanceId = typeof p.instanceId === "string" ? p.instanceId : typeof p.providerInstanceId === "string" ? p.providerInstanceId : "";
+    if (!instanceId) continue;
+    const rawModels = Array.isArray(p.models) ? p.models : [];
+    const models = [];
+    for (const m of rawModels) {
+      if (!m || typeof m !== "object") continue;
+      const id = typeof m.slug === "string" ? m.slug : typeof m.id === "string" ? m.id : "";
+      if (!id) continue;
+      const entry = {
+        id,
+        label: typeof m.name === "string" ? m.name : typeof m.label === "string" ? m.label : id,
+      };
+      if (Array.isArray(m.options)) entry.options = m.options;
+      const caps = m.capabilities && typeof m.capabilities === "object" ? m.capabilities : null;
+      const levels = caps?.reasoningEffortLevels || caps?.effortLevels || m.reasoningEffortLevels || m.effortLevels;
+      if (Array.isArray(levels) && levels.length > 0) {
+        entry.effortLevels = levels;
+      }
+      models.push(entry);
+    }
+    out.push({
+      instanceId,
+      driver: typeof p.driver === "string" ? p.driver : typeof p.driverKind === "string" ? p.driverKind : "",
+      displayName: typeof p.displayName === "string" ? p.displayName : typeof p.name === "string" ? p.name : instanceId,
+      enabled: p.enabled !== false,
+      status: typeof p.status === "string" ? p.status : "",
+      models,
+    });
+  }
+  return out;
+}
+
+async function syncProvidersIfChanged(rawProviders) {
+  const payload = serializeProvidersForSync(rawProviders);
+  if (payload.length === 0) return { synced: 0, changed: false };
+  const sig = JSON.stringify(
+    payload.map((p) => [p.instanceId, p.displayName, p.enabled, p.status, p.models.map((m) => m.id)]),
+  );
+  if (sig === lastSyncedProvidersSig) return { synced: 0, changed: false };
+  try {
+    const res = await host.server.call("syncProviders", { providers: payload });
+    lastSyncedProvidersSig = sig;
+    return res || { synced: 0, changed: false };
+  } catch {
+    return { synced: 0, changed: false };
+  }
+}
 
 const MODES = [
   { id: "off", zh: "普通对话", en: "Off", subZh: "关闭自动路由", subEn: "Direct reply" },
@@ -940,17 +995,21 @@ function ModeEditorPanel({ threadId, allowThreadScope, onSynced, onDirtyChange }
   );
 }
 
-function ChatOverlayPill({ threadKey, environmentId, embedded }) {
+function ChatOverlayPill({ threadKey, environmentId, providers, embedded }) {
   host.useLang();
   const t = host.t;
   const showOverlay = host.storage.use("showOverlay", true);
   const cliPath = host.storage.use("cliPath", "");
+  const setupDismissed = host.storage.use("setupBannerDismissed", false);
   const threads = host.agent.useThreads();
 
   const [open, setOpen] = useState(false);
   const [summary, setSummary] = useState(null);
   const [connError, setConnError] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [setupInfo, setSetupInfo] = useState(null);
+  const [settingUp, setSettingUp] = useState(false);
+  const [setupNotice, setSetupNotice] = useState("");
   const [pos, setPos] = useState({ right: 18, bottom: 96, maxHeight: 560 });
   const anchorRef = useRef(null);
   const badgeInFlightRef = useRef(false);
@@ -964,6 +1023,72 @@ function ChatOverlayPill({ threadKey, environmentId, embedded }) {
   const threadId = resolved.threadId;
   const isChild = resolved.child;
   const identityReady = resolved.ready;
+
+  // Automatically sync live T3 providers/models into models_snapshot.json so users immediately see their real models
+  useEffect(() => {
+    if (embedded) return undefined;
+    const source =
+      Array.isArray(providers) && providers.length > 0
+        ? providers
+        : typeof host.agent?.providers === "function"
+          ? host.agent.providers()
+          : [];
+    if (!Array.isArray(source) || source.length === 0) return undefined;
+    let alive = true;
+    syncProvidersIfChanged(source).then((res) => {
+      if (!alive || !res?.changed) return;
+      if (identityReady && !isChild) {
+        host.server
+          .call("getMode", { threadId, cliPath })
+          .then((fresh) => {
+            if (alive && fresh?.data && typeof fresh.data.routingMode === "string") {
+              setSummary(fresh.data);
+              setConnError(false);
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [embedded, providers, identityReady, isChild, threadId, cliPath]);
+
+  // Check AI auto-routing setup status when popover opens
+  useEffect(() => {
+    if (!open) return undefined;
+    let alive = true;
+    host.server
+      .call("setupStatus")
+      .then((res) => {
+        if (alive && res) setSetupInfo(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
+  const handleQuickSetup = useCallback(async () => {
+    const ok = await host.confirm(
+      t(
+        "一键启用 AI 自动路由？\n将在本机写入免 Python 的 MCP 服务、模型速查 Skill 与全局 AGENTS.md 触发规则（随时可在插件设置中一键移除）。",
+        "Enable AI auto-routing?\nThis installs the zero-Python MCP server, SKILL.md, and AGENTS.md trigger rule locally (can be removed cleanly anytime in extension settings).",
+      ),
+    );
+    if (!ok) return;
+    setSettingUp(true);
+    setSetupNotice("");
+    try {
+      const res = await host.server.call("setupAutoRouting", {});
+      setSetupInfo(res);
+      setSetupNotice(t("已配置完成！新开对话或重启 T3 后自动生效。", "Configured! Start a new thread or restart T3 to take effect."));
+    } catch (err) {
+      setSetupNotice(err?.message || String(err));
+    } finally {
+      setSettingUp(false);
+    }
+  }, [t]);
 
   // Position pill cleanly right above the top-right edge of the main composer, rebinding ResizeObserver if composer remounts
   useEffect(() => {
@@ -1175,6 +1300,45 @@ function ChatOverlayPill({ threadKey, environmentId, embedded }) {
           h(
             "div",
             { className: "t3x-ma-pop-body" },
+            setupInfo && !setupInfo.ready && !setupDismissed
+              ? h(
+                  "div",
+                  { className: "t3x-ma-setup-banner" },
+                  h(
+                    "span",
+                    { className: "t3x-ma-setup-text" },
+                    t(
+                      "AI 自动路由尚未配置（当前仅保存模式，点击即可免 Python 一键启用）",
+                      "AI auto-routing not configured yet (modes save locally; 1-click zero-Python setup)",
+                    ),
+                  ),
+                  h(
+                    "div",
+                    { className: "t3x-ma-setup-actions" },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "t3x-ma-btn primary",
+                        disabled: settingUp,
+                        onClick: handleQuickSetup,
+                      },
+                      settingUp ? t("配置中…", "Setting up…") : t("一键启用", "Enable"),
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "t3x-ma-icon-btn",
+                        title: t("稍后再说", "Dismiss"),
+                        onClick: () => host.storage.set("setupBannerDismissed", true),
+                      },
+                      "×",
+                    ),
+                  ),
+                )
+              : null,
+            setupNotice ? h("div", { className: "t3x-ma-toast" }, setupNotice) : null,
             h(ModeEditorPanel, {
               threadId,
               allowThreadScope: true,
@@ -1220,6 +1384,8 @@ function SettingsView({ ui }) {
   const [draftCliPath, setDraftCliPath] = useState(savedCliPath);
   const [status, setStatus] = useState(null);
   const [testing, setTesting] = useState(false);
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupMsg, setSetupMsg] = useState(null);
   const statusSeqRef = useRef(0);
 
   useEffect(() => {
@@ -1243,6 +1409,26 @@ function SettingsView({ ui }) {
     [savedCliPath],
   );
 
+  // Also sync providers when user opens Settings directly before opening a chat
+  useEffect(() => {
+    let alive = true;
+    const lastProviders = host.chat?.last?.()?.providers;
+    const source =
+      Array.isArray(lastProviders) && lastProviders.length > 0
+        ? lastProviders
+        : typeof host.agent?.providers === "function"
+          ? host.agent.providers()
+          : [];
+    if (Array.isArray(source) && source.length > 0) {
+      syncProvidersIfChanged(source).then((res) => {
+        if (alive && res?.changed) checkStatus();
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [checkStatus]);
+
   useEffect(() => {
     checkStatus();
   }, [checkStatus]);
@@ -1254,55 +1440,188 @@ function SettingsView({ ui }) {
     }
   };
 
+  const handleSetupAutoRouting = async () => {
+    const ok = await host.confirm(
+      t(
+        "一键配置 AI 自动路由（无需 Python）？\n将把内置 Node MCP 服务写入 T3 设置，并安装全局 SKILL.md 与 AGENTS.md 触发规则（已有内容不会被覆盖，随时可一键移除）。",
+        "Configure AI auto-routing (zero Python)?\nThis registers the built-in Node MCP server in T3 settings and installs global SKILL.md + AGENTS.md routing rules (existing content is preserved; cleanly removable anytime).",
+      ),
+    );
+    if (!ok) return;
+    setSetupBusy(true);
+    setSetupMsg(null);
+    try {
+      const res = await host.server.call("setupAutoRouting", {});
+      host.storage.set("setupBannerDismissed", false);
+      setSetupMsg({
+        isErr: false,
+        text: t(
+          "已配置完成！新开对话或重启 T3 Code 后，AI 将自动读取并遵循你设置的路由模式。",
+          "Setup complete! Start a new thread or restart T3 Code for agents to pick up routing automatically.",
+        ),
+      });
+      setStatus((prev) => (prev ? { ...prev, setup: res } : prev));
+      await checkStatus();
+    } catch (err) {
+      setSetupMsg({ isErr: true, text: err?.message || String(err) });
+    } finally {
+      setSetupBusy(false);
+    }
+  };
+
+  const handleRemoveAutoRouting = async () => {
+    const ok = await host.confirm(
+      t(
+        "移除 Model Advisor 自动路由配置？\n将从 T3 设置移除内置 MCP，并清理 AGENTS.md 中的触发规则段落与全局 SKILL.md（保留你的模式和偏好数据）。",
+        "Remove Model Advisor auto-routing setup?\nThis removes the built-in MCP entry from T3 settings, strips the marked AGENTS.md trigger block, and deletes the installed SKILL.md (your mode and preference files are kept).",
+      ),
+      { variant: "destructive" },
+    );
+    if (!ok) return;
+    setSetupBusy(true);
+    setSetupMsg(null);
+    try {
+      const res = await host.server.call("removeAutoRouting", {});
+      setSetupMsg({
+        isErr: false,
+        text: t("已移除自动路由配置（模式数据仍保留在 ~/.model-advisor/）。", "Auto-routing setup removed (mode data kept in ~/.model-advisor/)."),
+      });
+      setStatus((prev) => (prev ? { ...prev, setup: res } : prev));
+      await checkStatus();
+    } catch (err) {
+      setSetupMsg({ isErr: true, text: err?.message || String(err) });
+    } finally {
+      setSetupBusy(false);
+    }
+  };
+
   const statusText = !status
     ? t("正在检测后端连接…", "Checking backend…")
     : status.ok
       ? status.transport === "http"
         ? t(`已连接回环面板 (127.0.0.1:${status.port}, v${status.version || "?"})`, `Connected to loopback panel :${status.port}`)
-        : t(`CLI 直连就绪 (${status.cli}, v${status.version || "?"})`, `CLI bridge ready (${status.cli})`)
-      : t(`未连接：${status.error || "请确认已启用 model-advisor MCP"}`, `Disconnected: ${status.error || "Enable model-advisor MCP"}`);
+        : status.transport === "builtin"
+          ? t(
+              `内置 Node 引擎就绪 (v${status.version || "?"}，已同步 ${status.liveModelsCount || 0} 个模型)`,
+              `Built-in Node engine ready (v${status.version || "?"}, ${status.liveModelsCount || 0} live models)`,
+            )
+          : t(`CLI 直连就绪 (${status.cli}, v${status.version || "?"})`, `CLI bridge ready (${status.cli})`)
+      : t(`未连接：${status.error || "请检查后端配置"}`, `Disconnected: ${status.error || "Check backend configuration"}`);
+
+  const setup = status?.setup || null;
+  const mcpLabel = !setup
+    ? t("检测中…", "Checking…")
+    : setup.mcpKind === "builtin-node" && setup.mcpReady
+      ? t("MCP: 内置 Node 已就绪", "MCP: Built-in Node ready")
+      : setup.mcpKind === "python" && setup.mcpReady
+        ? t("MCP: Python 已就绪", "MCP: Python ready")
+        : setup.mcpReady
+          ? t("MCP: 已配置", "MCP: Configured")
+          : t("MCP: 未配置", "MCP: Not configured");
+  const rulesLabel = !setup
+    ? ""
+    : setup.rulesReady
+      ? t(`触发规则: 已写入 (${(setup.managedAgents?.length || 0) + (setup.manualAgents?.length || 0)})`, `Rules: Configured (${(setup.managedAgents?.length || 0) + (setup.manualAgents?.length || 0)})`)
+      : t("触发规则: 未配置", "Rules: Not configured");
+  const skillLabel = !setup
+    ? ""
+    : setup.skillReady
+      ? t("Skill: 已安装", "Skill: Installed")
+      : t("Skill: 未安装", "Skill: Not installed");
+
+  const setupDesc = !setup
+    ? t("正在检测本机 MCP、全局规则与 Skill 状态…", "Checking local MCP, AGENTS.md rules, and SKILL.md…")
+    : setup.ready
+      ? t(
+          "已启用自动路由：新开对话后 AI 每轮会自动查询当前线程的 Model Advisor 配置。",
+          "Auto-routing is active: agents automatically read and follow this thread's Model Advisor mode.",
+        )
+      : t(
+          "点击右侧按钮即可零 Python 一键写入内置 MCP 服务、全局 SKILL.md 与 AGENTS.md 触发规则，让 AI 真正执行你在胶囊里选择的模式。",
+          "One-click zero-Python setup registers the built-in MCP server, SKILL.md, and AGENTS.md trigger rules so agents follow your selected modes.",
+        );
 
   return h(
     "div",
     { style: { display: "flex", flexDirection: "column", gap: "16px" } },
     h(
       ui.Section,
-      { title: t("连接与显示", "Connection & Display") },
-      h(
-        ui.Row,
-        {
-          title: t("后端状态", "Backend Status"),
-          description: statusText,
-        },
-        h(
+      { title: t("连接与自动路由", "Engine & Auto-Routing") },
+      h(ui.Row, {
+        title: t("后端引擎状态", "Backend Engine"),
+        description: statusText,
+        control: h(
           ui.Button,
           { size: "xs", variant: "outline", disabled: testing, onClick: () => checkStatus() },
           testing ? t("检测中…", "Checking…") : t("重新检测", "Test"),
         ),
-      ),
+      }),
       h(
         ui.Row,
         {
-          title: t("在输入框上方显示模式胶囊", "Show Composer Mode Pill"),
-          description: t("在每个主会话输入框右上沿悬浮当前模式胶囊，点击即可切换当前线程配置。", "Anchor a quick mode pill above the main chat composer."),
+          title: t("AI 自动路由一键配置（免 Python）", "One-Click AI Auto-Routing (Zero Python)"),
+          description: setupDesc,
+          control: h(
+            "div",
+            { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            h(
+              ui.Button,
+              {
+                size: "xs",
+                variant: setup?.ready ? "outline" : "default",
+                disabled: setupBusy,
+                onClick: handleSetupAutoRouting,
+              },
+              setupBusy
+                ? t("处理中…", "Working…")
+                : setup?.ready
+                  ? t("修复 / 更新配置", "Repair / Update")
+                  : t("一键配置自动路由", "One-Click Setup"),
+            ),
+            setup?.canRemoveManaged
+              ? h(
+                  ui.Button,
+                  {
+                    size: "xs",
+                    variant: "outline",
+                    disabled: setupBusy,
+                    onClick: handleRemoveAutoRouting,
+                  },
+                  t("移除配置", "Remove"),
+                )
+              : null,
+          ),
         },
-        h(ui.Switch, {
+        setup
+          ? h(
+              "div",
+              { className: "t3x-ma-setup-pills" },
+              h("span", { className: `t3x-ma-status-pill ${setup.mcpReady ? "ok" : ""}` }, mcpLabel),
+              h("span", { className: `t3x-ma-status-pill ${setup.rulesReady ? "ok" : ""}` }, rulesLabel),
+              h("span", { className: `t3x-ma-status-pill ${setup.skillReady ? "ok" : ""}` }, skillLabel),
+            )
+          : null,
+        setupMsg
+          ? h("div", { className: `t3x-ma-toast ${setupMsg.isErr ? "err" : ""}`, style: { marginTop: "6px" } }, setupMsg.text)
+          : null,
+      ),
+      h(ui.Row, {
+        title: t("在输入框上方显示模式胶囊", "Show Composer Mode Pill"),
+        description: t("在每个主会话输入框右上沿悬浮当前模式胶囊，点击即可切换当前线程配置。", "Anchor a quick mode pill above the main chat composer."),
+        control: h(ui.Switch, {
           checked: Boolean(showOverlay),
           onCheckedChange: (val) => host.storage.set("showOverlay", Boolean(val)),
         }),
-      ),
-      h(
-        ui.Row,
-        {
-          title: t("自定义 CLI / Python 路径（可选）", "Custom CLI / Python Path (Optional)"),
-          description: t("留空则优先连回环面板，其次自动读取 ~/.model-advisor/runtime.json（回车或失焦生效）。", "Leave empty to auto-detect panel or runtime.json (press Enter or blur to apply)."),
-        },
-        h(
+      }),
+      h(ui.Row, {
+        title: t("自定义 CLI / Python 路径（高级可选）", "Custom CLI / Python Path (Advanced)"),
+        description: t("留空则自动使用内置 Node 引擎（如已运行 Python 回环面板则自动复用）；仅在你想强制指定外部 CLI 时填写。", "Leave empty to use the built-in Node engine automatically (reusing a running panel if present)."),
+        control: h(
           "div",
           { style: { display: "flex", gap: "6px", alignItems: "center" } },
           h(ui.Input, {
             value: draftCliPath,
-            placeholder: "model-advisor",
+            placeholder: t("留空使用内置引擎", "Empty = built-in engine"),
             onChange: (e) => setDraftCliPath(e.target.value),
             onBlur: commitCliPath,
             onKeyDown: (e) => {
@@ -1313,7 +1632,7 @@ function SettingsView({ ui }) {
             ? h(ui.Button, { size: "xs", variant: "outline", onClick: commitCliPath }, t("应用", "Apply"))
             : null,
         ),
-      ),
+      }),
     ),
     h(
       ui.Section,
@@ -1326,8 +1645,9 @@ function SettingsView({ ui }) {
 }
 
 const unregisterOverlay = host.register("chat.overlay", ChatOverlayPill);
-host.settings(SettingsView);
+const unregisterSettings = host.settings(SettingsView);
 
 return () => {
   unregisterOverlay();
+  if (typeof unregisterSettings === "function") unregisterSettings();
 };
