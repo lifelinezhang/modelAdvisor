@@ -1,6 +1,6 @@
 [project]
 name = "model-advisor"
-version = "0.2.4"
+version = "0.2.5"
 description = "Minimalist T3 Code Model Advisor (per-thread routing mode, Preview panel, and preferences)"
 readme = "README.md"
 authors = [

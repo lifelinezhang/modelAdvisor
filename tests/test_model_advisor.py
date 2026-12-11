@@ -668,3 +668,116 @@ def test_v24_concrete_override_stale_filter_smart_sync_and_panel_hardening(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_t3x_extension_manifest_and_python_api_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from model_advisor.panel_server import get_runtime_meta_path, record_runtime_info
+
+    # 1) Verify t3x-model-advisor bundle files & manifest schema
+    ext_dir = Path(__file__).resolve().parent.parent / "t3x-model-advisor"
+    manifest = json.loads((ext_dir / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == "model-advisor"
+    assert manifest["apiVersion"] == 6
+    assert "t3-internals" not in manifest["permissions"]
+    assert set(manifest["permissions"]) == {"ui", "agent", "server"}
+    for f in [*manifest["entries"]["web"], *manifest["entries"]["styles"], manifest["entries"]["server"]]:
+        assert (ext_dir / f).is_file(), f"Missing t3x entry file: {f}"
+
+    # 2) Verify record_runtime_info persists runtime.json safely
+    meta_path = tmp_path / "panel.json"
+    monkeypatch.setenv("MODEL_ADVISOR_PANEL_META_PATH", str(meta_path))
+    monkeypatch.setenv("MODEL_ADVISOR_MODE_PATH", str(tmp_path / "mode.json"))
+    record_runtime_info()
+    rt = json.loads(get_runtime_meta_path().read_text(encoding="utf-8"))
+    assert rt["python"] == sys.executable
+
+    # 3) Verify `python -m model_advisor api` JSON stdin/stdout bridge (health -> set -> get -> reset)
+    env = dict(os.environ)
+    env["MODEL_ADVISOR_MODE_PATH"] = str(tmp_path / "mode.json")
+    env["MODEL_ADVISOR_MODELS_PATH"] = str(tmp_path / "models_snapshot.json")
+    env["MODEL_ADVISOR_PREFS_PATH"] = str(tmp_path / "prefs.json")
+
+    def call_api(req_obj: dict) -> dict:
+        proc = subprocess.run(
+            [sys.executable, "-m", "model_advisor", "api"],
+            input=json.dumps(req_obj, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=10,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+    health = call_api({"action": "health"})
+    assert health["ok"] is True
+
+    saved = call_api(
+        {
+            "action": "set",
+            "threadId": "t-t3x",
+            "routingMode": "perspectives",
+            "dispatchPolicy": "auto",
+            "panelSize": 4,
+            "priority": "quality",
+        }
+    )
+    assert saved["routingMode"] == "perspectives"
+    assert saved["dispatchPolicy"] == "auto"
+    assert saved["panelSize"] == 4
+    assert saved["updatedBy"] == "t3x"
+
+    fetched = call_api({"action": "get", "threadId": "t-t3x"})
+    assert fetched["routingMode"] == "perspectives"
+    assert fetched["hasThreadOverride"] is True
+
+    reset = call_api({"action": "reset", "threadId": "t-t3x"})
+    assert reset["hasThreadOverride"] is False
+    assert reset["dispatchPolicy"] == "confirm"
+
+    # 4) Unified API contract: meta action & modelOrder alias
+    meta = call_api({"action": "meta"})
+    assert meta["defaultPriority"] == "quality"
+    assert "gemini-4-neon" in meta["defaultSingleOrder"]
+
+    alias_res = call_api(
+        {
+            "action": "set",
+            "threadId": "t-alias",
+            "routingMode": "council",
+            "modelOrder": [{"id": "gpt-6.2-sol", "enabled": True}, {"id": "gemini-4-neon", "enabled": False}],
+        }
+    )
+    assert alias_res["uiMeta"]["defaultPriority"] == "quality"
+    assert alias_res["multiModelRanking"][0]["id"] == "gpt-6.2-sol"
+
+    # 5) get_routing_mode accepts optional capabilities_json so pure t3x users sync live models without Preview
+    monkeypatch.setenv("MODEL_ADVISOR_MODE_PATH", str(tmp_path / "mode2.json"))
+    monkeypatch.setenv("MODEL_ADVISOR_MODELS_PATH", str(tmp_path / "models2.json"))
+    monkeypatch.setenv("MODEL_ADVISOR_PREFS_PATH", str(tmp_path / "prefs2.json"))
+    synced_mode = get_routing_mode(
+        thread_id="t-sync-direct",
+        capabilities_json={
+            "providers": [
+                {
+                    "providerInstanceId": "antigravity",
+                    "driverKind": "antigravity",
+                    "displayName": "Antigravity",
+                    "canRunChildTask": True,
+                    "constraints": [],
+                    "models": [
+                        {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "options": [{"id": "thought_level", "values": ["low", "high"]}]}
+                    ],
+                }
+            ]
+        },
+    )
+    assert synced_mode["syncedLiveModels"] == 1
+    assert (tmp_path / "models2.json").exists()
+
+    # 6) web.js includes cross-thread key guard, in-flight lock, conservative identityReady & deferred cliPath commit
+    web_js = (ext_dir / "web.js").read_text(encoding="utf-8")
+    for token in ("loadedKey", "inFlightRef", "identityReady", "commitCliPath"):
+        assert token in web_js
+    assert "I:\\\\t3" not in web_js

@@ -52,10 +52,9 @@ def file_lock(target_path: Path, timeout: float = 3.0) -> Iterator[None]:
         os.close(fd)
 
 
-def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Write JSON to a unique temp file in the same directory and atomically replace `path`."""
+def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
+    """Write UTF-8 text to a unique temp file in the same directory and atomically replace `path`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(payload, ensure_ascii=False, indent=2)
     tmp_name: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -66,10 +65,16 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             suffix=".tmp",
             delete=False,
         ) as tmp:
-            tmp.write(data)
+            tmp.write(text)
             tmp.flush()
             os.fsync(tmp.fileno())
             tmp_name = tmp.name
+
+        if mode is not None:
+            try:
+                os.chmod(tmp_name, mode)
+            except OSError:
+                pass
 
         # Brief retry loop handles transient Windows AV/reader locks on replace
         for attempt in range(5):
@@ -87,3 +92,8 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
                 os.unlink(tmp_name)
             except OSError:
                 pass
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write JSON to a unique temp file in the same directory and atomically replace `path`."""
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))

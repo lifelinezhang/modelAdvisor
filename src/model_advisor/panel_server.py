@@ -1,4 +1,4 @@
-"""Lightweight loopback HTTP control panel for switching Model Advisor routing modes in T3 Code Preview (v2.4)."""
+"""Lightweight loopback HTTP control panel for switching Model Advisor routing modes in T3 Code Preview (v2.5)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import socket
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -16,16 +17,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .file_utils import atomic_write_json, file_lock
+from .file_utils import atomic_write_json, atomic_write_text, file_lock
 from .mode_store import (
-    clear_thread_mode,
+    PACKAGE_VERSION,
     get_mode_path,
+    get_ui_meta,
+    handle_mode_api_request,
     load_mode_state,
-    update_mode_state,
 )
 
 DEFAULT_PANEL_PORT = 18765
-PANEL_VERSION = "0.2.4"
+PANEL_VERSION = PACKAGE_VERSION
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -40,6 +42,27 @@ def get_panel_token_path() -> Path:
     return get_panel_meta_path().parent / "panel.token"
 
 
+def get_runtime_meta_path() -> Path:
+    return get_panel_meta_path().parent / "runtime.json"
+
+
+def record_runtime_info() -> None:
+    """Persist current Python executable path for local UI bridges (e.g. t3x-model-advisor)."""
+    rt_path = get_runtime_meta_path()
+    try:
+        with file_lock(rt_path):
+            atomic_write_json(
+                rt_path,
+                {
+                    "python": sys.executable,
+                    "version": PANEL_VERSION,
+                    "statePath": _current_state_identity(),
+                },
+            )
+    except Exception:
+        pass
+
+
 def _load_or_create_panel_token() -> str:
     """Persist a loopback-only random write token so an open Preview tab survives MCP restarts."""
     tok_path = get_panel_token_path()
@@ -50,12 +73,7 @@ def _load_or_create_panel_token() -> str:
                 if len(existing) >= 24:
                     return existing
             token = secrets.token_urlsafe(24)
-            tok_path.parent.mkdir(parents=True, exist_ok=True)
-            tok_path.write_text(token, encoding="utf-8")
-            try:
-                os.chmod(tok_path, 0o600)
-            except OSError:
-                pass
+            atomic_write_text(tok_path, token + "\n", mode=0o600)
             return token
     except Exception:
         return secrets.token_urlsafe(24)
@@ -731,7 +749,7 @@ let savedState = {
   routingMode: "off",
   dispatchPolicy: "confirm",
   panelSize: 3,
-  priority: "balanced",
+  priority: "quality",
   singleModelRanking: [],
   multiModelRanking: [],
   modelRanking: [],
@@ -1003,7 +1021,7 @@ function renderRanking() {
       : "";
 
     rows.push(`
-      <div class="rank-item ${item.enabled ? "" : "disabled"}">
+      <div class="rank-item ${item.enabled && !item.stale ? "" : "disabled"}">
         <input class="rank-toggle" type="checkbox" data-idx="${idx}" ${item.enabled ? "checked" : ""} title="是否开启该模型" />
         <span class="rank-num">${rankLabel}</span>
         <span class="fam-dot" style="background:${dotColor}"></span>
@@ -1292,8 +1310,8 @@ document.getElementById("only-enabled-cb").addEventListener("change", (e) => {
 document.getElementById("preset-flagships").addEventListener("click", () => {
   const isSingle = isEditingSingleRanking();
   const prefOrder = isSingle
-    ? ["gemini-4-neon"]
-    : ["gemini-4-neon", "claude-opus-5-5", "gpt-6.2-sol"];
+    ? ((state.uiMeta && state.uiMeta.defaultSingleOrder) || ["gemini-4-neon"])
+    : ((state.uiMeta && state.uiMeta.defaultMultiOrder) || ["gemini-4-neon", "claude-opus-5-5", "gpt-6.2-sol"]);
   const prefMap = new Map(prefOrder.map((id, i) => [id, i]));
   const next = getActiveRanking().map(x => {
     const id = String(x.id || "").toLowerCase();
@@ -1426,7 +1444,14 @@ def _make_handler(port: int, write_token: str | None = None) -> type[BaseHTTPReq
                 return
             if route == "/api/mode":
                 # Passive polling never consumes the agent's one-time autoExpired notice
-                self._send_json(200, load_mode_state(thread_id=tid, consume_expiry_notice=False))
+                st = load_mode_state(thread_id=tid, consume_expiry_notice=False)
+                if st.get("readError"):
+                    self._send_json(503, {"error": "Transient state read error", "readError": True})
+                else:
+                    self._send_json(200, {**st, "uiMeta": get_ui_meta()})
+                return
+            if route == "/api/meta":
+                self._send_json(200, get_ui_meta())
                 return
             if route in ("/", "/index.html"):
                 body = rendered_html.encode("utf-8")
@@ -1486,23 +1511,9 @@ def _make_handler(port: int, write_token: str | None = None) -> type[BaseHTTPReq
                 data = json.loads(raw) if raw else {}
                 if not isinstance(data, dict):
                     raise ValueError("Payload must be a JSON object")
-                tid = data.get("threadId") if "threadId" in data else query_tid
-                if data.get("resetToDefault"):
-                    if not tid:
-                        raise ValueError("threadId is required when resetToDefault is true")
-                    updated = clear_thread_mode(str(tid))
-                else:
-                    updated = update_mode_state(
-                        thread_id=tid,
-                        routing_mode=data.get("routingMode"),
-                        dispatch_policy=data.get("dispatchPolicy"),
-                        panel_size=data.get("panelSize"),
-                        priority=data.get("priority"),
-                        model_ranking=data.get("modelRanking") if "modelRanking" in data else data.get("modelOrder"),
-                        single_model_ranking=data.get("singleModelRanking"),
-                        multi_model_ranking=data.get("multiModelRanking"),
-                        updated_by="panel",
-                    )
+                if "threadId" not in data and query_tid is not None:
+                    data = {**data, "threadId": query_tid}
+                updated = handle_mode_api_request(data, default_updated_by="panel")
                 self._send_json(200, updated)
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -1545,6 +1556,7 @@ def _write_panel_meta(port: int, pid: int, state_path: str) -> None:
                     "pid": pid,
                     "url": f"http://localhost:{port}",
                     "statePath": state_path,
+                    "version": PANEL_VERSION,
                 },
             )
     except Exception:
@@ -1602,6 +1614,7 @@ def _bind_loopback_servers(preferred_port: int) -> tuple[int, list[ThreadingHTTP
 
 def serve_panel_forever(port: int = DEFAULT_PANEL_PORT) -> None:
     """Run the control panel HTTP server in the current process (loopback IPv4 + IPv6)."""
+    record_runtime_info()
     actual_port, servers = _bind_loopback_servers(port)
     _write_panel_meta(actual_port, os.getpid(), _current_state_identity())
     for srv in servers[1:]:

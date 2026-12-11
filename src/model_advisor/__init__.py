@@ -1,24 +1,25 @@
-"""Model Advisor v2.4 package entrypoint."""
+"""Model Advisor v2.5 package entrypoint (lazy subcommand imports for fast CLI/API startup)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 from .mode_store import (
     MODE_LABELS_ZH,
+    PACKAGE_VERSION,
     POLICY_LABELS_ZH,
     PRIORITY_LABELS_ZH,
     VALID_DISPATCH_POLICIES,
     VALID_PRIORITIES,
     VALID_ROUTING_MODES,
     clear_thread_mode,
+    get_mode_path,
+    handle_mode_api_request,
     load_mode_state,
     update_mode_state,
 )
-from .panel_server import DEFAULT_PANEL_PORT, serve_panel_forever
-from .preferences import load_preferences, remove_preference, set_preference
-from .server import run_server
 
 
 def _parse_ranking_arg(raw: str) -> list[dict[str, object]]:
@@ -38,13 +39,13 @@ def _parse_ranking_arg(raw: str) -> list[dict[str, object]]:
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="model-advisor",
-        description="T3 Code Model Advisor v2.4 (Per-Thread Router, Ranking & Panel)",
+        description=f"T3 Code Model Advisor v{PACKAGE_VERSION} (Per-Thread Router, Ranking & Panel)",
     )
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="Run the MCP server over stdio (default)")
 
     panel = sub.add_parser("panel", help="Run the local loopback mode control panel HTTP server")
-    panel.add_argument("--port", type=int, default=DEFAULT_PANEL_PORT, help="Loopback port (default 18765)")
+    panel.add_argument("--port", type=int, default=18765, help="Loopback port (default 18765)")
 
     mode_cmd = sub.add_parser("mode", help="Show, switch, or reset the persistent routing mode")
     mode_sub = mode_cmd.add_subparsers(dest="mode_action", required=True)
@@ -69,13 +70,50 @@ def main() -> None:
     prefs_rm = prefs_sub.add_parser("remove", help="Remove a preference rule")
     prefs_rm.add_argument("key")
 
+    sub.add_parser("api", help="JSON stdin/stdout bridge for local UI extensions (reads JSON from stdin)")
+
     args = parser.parse_args()
 
     if args.command in (None, "serve"):
+        from .server import run_server
+
         run_server()
         return
 
+    if args.command == "api":
+        try:
+            if hasattr(sys.stdin, "reconfigure"):
+                sys.stdin.reconfigure(encoding="utf-8")
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+        raw_in = sys.stdin.read().strip()
+        try:
+            req = json.loads(raw_in) if raw_in else {}
+            if not isinstance(req, dict):
+                raise ValueError("Request must be a JSON object")
+            action = str(req.get("action") or "get").strip().lower()
+            if action == "health":
+                out: dict[str, object] = {
+                    "ok": True,
+                    "version": PACKAGE_VERSION,
+                    "python": sys.executable,
+                    "statePath": str(get_mode_path().resolve()),
+                }
+            else:
+                out = handle_mode_api_request(req, default_updated_by="t3x")
+            sys.stdout.write(json.dumps(out, ensure_ascii=False))
+            sys.stdout.flush()
+        except Exception as exc:
+            sys.stderr.write(str(exc) + "\n")
+            sys.stderr.flush()
+            raise SystemExit(1) from exc
+        return
+
     if args.command == "panel":
+        from .panel_server import serve_panel_forever
+
         serve_panel_forever(port=args.port)
         return
 
@@ -118,6 +156,8 @@ def main() -> None:
         return
 
     if args.command == "prefs":
+        from .preferences import load_preferences, remove_preference, set_preference
+
         if args.prefs_action == "list":
             print(json.dumps(load_preferences(), ensure_ascii=False, indent=2))
         elif args.prefs_action == "set":

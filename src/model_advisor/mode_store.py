@@ -1,15 +1,18 @@
-"""Persistent per-thread & global-default routing mode store (v2.3 compact & hardened)."""
+"""Persistent per-thread & global-default routing mode store (v2.5 unified API & hardened)."""
 
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .file_utils import atomic_write_json, file_lock
+
+PACKAGE_VERSION = "0.2.5"
 
 VALID_ROUTING_MODES: tuple[str, ...] = (
     "off",
@@ -595,7 +598,15 @@ def _read_store_shell_for_write(path: Path, live: list[dict[str, Any]]) -> dict[
 def _read_store_for_read(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
-    raw_text = path.read_text(encoding="utf-8")
+    raw_text = ""
+    for attempt in range(3):
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+            break
+        except PermissionError:
+            if attempt == 2:
+                raise
+            time.sleep(0.03 * (attempt + 1))
     parsed = json.loads(raw_text)
     return parsed if isinstance(parsed, dict) else None
 
@@ -827,6 +838,65 @@ def clear_thread_mode(thread_id: str) -> dict[str, Any]:
             "hasThreadOverride": False,
             "clearedOverride": existed,
         }
+
+
+def get_ui_meta() -> dict[str, Any]:
+    """Single source of truth for UI defaults, limits, and recommended presets."""
+    return {
+        "version": PACKAGE_VERSION,
+        "validModes": list(VALID_ROUTING_MODES),
+        "validPolicies": list(VALID_DISPATCH_POLICIES),
+        "validPriorities": list(VALID_PRIORITIES),
+        "defaultPriority": DEFAULT_PRIORITY,
+        "defaultSingleOrder": list(DEFAULT_SINGLE_ENABLED_ORDER),
+        "defaultMultiOrder": list(DEFAULT_MULTI_ENABLED_ORDER),
+        "panelSizeRange": [2, 5],
+        "statePath": str(get_mode_path().resolve()),
+    }
+
+
+def handle_mode_api_request(
+    data: dict[str, Any],
+    *,
+    default_updated_by: str = "api",
+) -> dict[str, Any]:
+    """Unified request dispatcher shared by HTTP panel_server and CLI `model-advisor api`."""
+    if not isinstance(data, dict):
+        raise ValueError("Payload must be a JSON object")
+
+    raw_action = data.get("action")
+    if raw_action is not None:
+        action = str(raw_action).strip().lower()
+    elif data.get("resetToDefault"):
+        action = "reset"
+    else:
+        action = "set"
+
+    tid = data.get("threadId")
+    if action == "meta":
+        return get_ui_meta()
+    if action == "get":
+        state = load_mode_state(thread_id=tid, consume_expiry_notice=False)
+        return {**state, "uiMeta": get_ui_meta()}
+    if action == "reset":
+        if not tid:
+            raise ValueError("threadId is required when resetToDefault is true")
+        return {**clear_thread_mode(str(tid)), "uiMeta": get_ui_meta()}
+    if action == "set":
+        model_ranking = data.get("modelRanking") if "modelRanking" in data else data.get("modelOrder")
+        updated = update_mode_state(
+            thread_id=tid,
+            routing_mode=data.get("routingMode"),
+            dispatch_policy=data.get("dispatchPolicy"),
+            panel_size=data.get("panelSize"),
+            priority=data.get("priority"),
+            model_ranking=model_ranking,
+            single_model_ranking=data.get("singleModelRanking"),
+            multi_model_ranking=data.get("multiModelRanking"),
+            updated_by=str(data.get("updatedBy") or default_updated_by),
+        )
+        return {**updated, "uiMeta": get_ui_meta()}
+    raise ValueError(f"Unsupported api action: {action}")
 
 
 def _format_rank_item(item: dict[str, Any]) -> str:

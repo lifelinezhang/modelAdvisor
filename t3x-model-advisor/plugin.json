@@ -1,0 +1,20 @@
+{
+  "id": "model-advisor",
+  "apiVersion": 6,
+  "name": "Model Advisor 模式控制",
+  "version": "0.2.5",
+  "description": "在 T3 Code 聊天输入框上方原生切换 Model Advisor 的 6 种路由模式、单/多模型白名单、思考深度与并发个数（复用现有 MCP 锁与防递归护栏）。",
+  "author": "zwz",
+  "locales": {
+    "en": {
+      "name": "Model Advisor Control",
+      "description": "Native composer overlay and settings UI for Model Advisor per-thread routing modes, model whitelists, effort levels, and panel size (backed by the Model Advisor MCP engine)."
+    }
+  },
+  "permissions": ["ui", "agent", "server"],
+  "entries": {
+    "web": ["web.js"],
+    "styles": ["styles.css"],
+    "server": "server.mjs"
+  }
+}

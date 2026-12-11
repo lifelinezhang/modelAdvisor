@@ -1,4 +1,4 @@
-"""Minimalist MCP server for per-thread Model Advisor routing, control panel, and preferences (v2.4)."""
+"""Minimalist MCP server for per-thread Model Advisor routing, control panel, and preferences (v2.5)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from .mode_store import (
     ANTI_RECURSION_GUARD,
     MODE_LABELS_ZH,
+    PACKAGE_VERSION,
     POLICY_LABELS_ZH,
     PRIORITY_LABELS_ZH,
     build_agent_directive,
@@ -21,25 +22,26 @@ from .mode_store import (
 from .panel_server import (
     DEFAULT_PANEL_PORT,
     ensure_panel_running,
+    record_runtime_info,
     resume_panel_if_previously_opened,
 )
 from .preferences import load_preferences, remove_preference, set_preference
 
 SERVER_INSTRUCTIONS = """
-Model Advisor v2.4：维护按线程隔离的 6 模式路由、单/多模型细粒度白名单排序与思考深度、多模型个数设置、本地 Preview 控制台与个人偏好。
+Model Advisor v2.5：维护按线程隔离的 6 模式路由、单/多模型细粒度白名单排序与思考深度、多模型个数设置、本地 Preview 控制台与个人偏好。
 
 执行铁律：
 1. 【防递归】若当前是被委托的子智能体（含消息头 `[T3 Code: the agent in T3 thread …]` 或任务声明为子专家），严禁调用 `get_routing_mode` 或发起二次路由/委托（若误调用须传 `is_subagent=True`）。
 2. 【按线程隔离】顶层主智能体每线程获取一次 `threadId`（优先 `t3_thread_configure().threadId`），调用 `get_routing_mode` / `set_routing_mode` / `get_mode_panel_url` 时始终传入 `thread_id=<threadId>`。
-3. 【唯一执行协议】每次调用 `get_routing_mode(thread_id=...)` 后，严格按返回的 `directive`、`activeModels`（`smart` 模式下参考 `activeSingleModels` / `activeMultiModels`，仅选已开启且 `canRunChildTask=true` 的渠道）、`panelSize`、`preferences` 与 `antiRecursionGuard` 执行；打开控制台时建议附带 `capabilities_json` 同步最新具体模型。
+3. 【唯一执行协议】每次调用 `get_routing_mode(thread_id=...)` 后，严格按返回的 `directive`、`activeModels`（`smart` 模式下参考 `activeSingleModels` / `activeMultiModels`，仅选已开启且 `canRunChildTask=true` 的渠道）、`panelSize`、`preferences` 与 `antiRecursionGuard` 执行；首次查询 `orchestrator_capabilities` 后可在 `get_routing_mode` 或 `get_mode_panel_url` 附带 `capabilities_json` 同步最新具体模型（让原生 `t3x` 扩展与 Preview 控制台共享实时模型目录）。
 """.strip()
 
 mcp = MCPServer(
     name="model-advisor",
-    title="Model Advisor (Minimalist v2.4)",
+    title="Model Advisor (Minimalist v2.5)",
     description="按线程隔离的 6 模式路由开关、单/多模型细粒度排序与思考深度控制、多模型个数设置、本地 Preview 控制台与个人偏好管理。",
     instructions=SERVER_INSTRUCTIONS,
-    version="0.2.4",
+    version=PACKAGE_VERSION,
 )
 
 
@@ -110,12 +112,14 @@ def _slim_mode_response(state: dict[str, Any]) -> dict[str, Any]:
         "读取指定线程（thread_id）的持久化模型调度模式、精简已开启模型白名单（activeModels）、多模型个数（panelSize）、"
         "个人偏好规则及本轮执行指引（未单独设置时继承全局默认，继承态强制 confirm 以防子线程递归）。"
         "请传入当前线程的 thread_id（优先来自 t3_thread_configure().threadId）。"
+        "可选传 capabilities_json 以同步最新可用模型快照（无需打开 Preview 即可让 t3x 扩展显示实时模型与思考深度）。"
         "若当前是被委托的子智能体，传 is_subagent=True（或直接跳过），将强制返回 off。"
     )
 )
 def get_routing_mode(
     thread_id: str | None = None,
     is_subagent: bool = False,
+    capabilities_json: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if is_subagent:
         return {
@@ -133,12 +137,18 @@ def get_routing_mode(
             "preferences": {},
             "directive": "当前为被委托的子智能体，已强制关闭自动路由（off）以防递归派发；请直接独立完成分配给你的任务。",
         }
+    synced_count: int | None = None
+    if capabilities_json is not None:
+        synced_count = len(sync_live_models(capabilities_json))
     state = load_mode_state(thread_id=thread_id, consume_expiry_notice=True)
-    return {
+    res: dict[str, Any] = {
         **_slim_mode_response(state),
         "preferences": load_preferences(),
         "antiRecursionGuard": ANTI_RECURSION_GUARD,
     }
+    if synced_count is not None:
+        res["syncedLiveModels"] = synced_count
+    return res
 
 
 @mcp.tool(
@@ -244,6 +254,7 @@ def manage_preferences(
 def run_server() -> None:
     """Start the Model Advisor MCP server over stdio, transparently resuming a previously opened Preview panel."""
     try:
+        record_runtime_info()
         resume_panel_if_previously_opened()
     except Exception:
         pass
